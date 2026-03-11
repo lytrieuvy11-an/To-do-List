@@ -25,6 +25,24 @@ function formatFullDate(dateStr) {
   return d.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" });
 }
 
+// Simple storage helper — uses localStorage for persistence
+function loadTasks() {
+  try {
+    const raw = localStorage.getItem("daily-todo-tasks");
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveTasks(tasks) {
+  try {
+    localStorage.setItem("daily-todo-tasks", JSON.stringify(tasks));
+  } catch {
+    // storage full or unavailable
+  }
+}
+
 function TaskItem({ task, onToggle, onDelete, onUpdateNote, onUpdateDate }) {
   const [expanded, setExpanded] = useState(false);
   const [note, setNote] = useState(task.note || "");
@@ -158,38 +176,21 @@ export default function Home() {
   const [input, setInput] = useState("");
   const [selectedDate, setSelectedDate] = useState(formatDate(new Date()));
   const [newTaskDate, setNewTaskDate] = useState(formatDate(new Date()));
-  const [loading, setLoading] = useState(true);
+  const [ready, setReady] = useState(false);
   const inputRef = useRef(null);
 
-  // Load tasks from API
-  const fetchTasks = useCallback(async () => {
-    try {
-      const res = await fetch("/api/tasks");
-      const data = await res.json();
-      setTasks(data);
-    } catch (e) {
-      console.error("Failed to load tasks:", e);
-    } finally {
-      setLoading(false);
-    }
+  // Load tasks from localStorage on mount
+  useEffect(() => {
+    setTasks(loadTasks());
+    setReady(true);
   }, []);
 
-  useEffect(() => { fetchTasks(); }, [fetchTasks]);
-  useEffect(() => { setNewTaskDate(selectedDate); }, [selectedDate]);
+  // Save tasks whenever they change
+  useEffect(() => {
+    if (ready) saveTasks(tasks);
+  }, [tasks, ready]);
 
-  const apiAction = async (body) => {
-    try {
-      const res = await fetch("/api/tasks", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      const data = await res.json();
-      setTasks(data);
-    } catch (e) {
-      console.error("API error:", e);
-    }
-  };
+  useEffect(() => { setNewTaskDate(selectedDate); }, [selectedDate]);
 
   const getDayRange = () => {
     const days = [];
@@ -206,10 +207,35 @@ export default function Home() {
     const text = input.trim();
     if (!text) return;
     const task = { id: generateId(), text, done: false, note: "", date: newTaskDate };
-    apiAction({ action: "add", task });
+    setTasks((prev) => [...prev, task]);
     setInput("");
     setSelectedDate(newTaskDate);
     inputRef.current?.focus();
+  };
+
+  const toggleTask = (id) => {
+    setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, done: !t.done } : t)));
+  };
+
+  const deleteTask = (id) => {
+    setTasks((prev) => prev.filter((t) => t.id !== id));
+  };
+
+  const updateNote = (id, note) => {
+    setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, note } : t)));
+  };
+
+  const updateDate = (id, date) => {
+    setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, date } : t)));
+  };
+
+  const clearDone = () => {
+    setTasks((prev) => prev.filter((t) => !(t.done && t.date === selectedDate)));
+  };
+
+  const moveOverdue = () => {
+    const todayStr = formatDate(new Date());
+    setTasks((prev) => prev.map((t) => (!t.done && t.date < todayStr) ? { ...t, date: todayStr } : t));
   };
 
   const today = formatDate(new Date());
@@ -220,7 +246,7 @@ export default function Home() {
   const overdueTasks = tasks.filter((t) => !t.done && t.date < today);
   const dayRange = getDayRange();
 
-  if (loading) {
+  if (!ready) {
     return (
       <div style={{
         minHeight: "100vh",
@@ -353,7 +379,7 @@ export default function Home() {
             <span style={{ fontSize: 13, color: "rgba(252,165,165,0.8)", fontWeight: 500 }}>
               {overdueTasks.length} overdue task{overdueTasks.length > 1 ? "s" : ""}
             </span>
-            <button onClick={() => apiAction({ action: "moveOverdue", today })}
+            <button onClick={moveOverdue}
               style={{
                 background: "rgba(239,68,68,0.15)", border: "none", borderRadius: 8,
                 padding: "6px 12px", color: "rgba(252,165,165,0.9)",
@@ -375,10 +401,8 @@ export default function Home() {
           <div>
             {dayTasks.filter((t) => !t.done).map((task) => (
               <TaskItem key={task.id} task={task}
-                onToggle={(id) => apiAction({ action: "toggle", id })}
-                onDelete={(id) => apiAction({ action: "delete", id })}
-                onUpdateNote={(id, note) => apiAction({ action: "updateNote", id, note })}
-                onUpdateDate={(id, date) => apiAction({ action: "updateDate", id, date })}
+                onToggle={toggleTask} onDelete={deleteTask}
+                onUpdateNote={updateNote} onUpdateDate={updateDate}
               />
             ))}
             {doneCount > 0 && (
@@ -391,7 +415,7 @@ export default function Home() {
                     fontSize: 13, fontWeight: 600, color: "rgba(255,255,255,0.2)",
                     textTransform: "uppercase", letterSpacing: "0.08em",
                   }}>Completed</span>
-                  <button onClick={() => apiAction({ action: "clearDone", date: selectedDate })}
+                  <button onClick={clearDone}
                     style={{
                       background: "none", border: "none", color: "rgba(255,255,255,0.25)",
                       fontSize: 13, fontFamily: "'DM Sans', sans-serif", cursor: "pointer", fontWeight: 500,
@@ -399,10 +423,8 @@ export default function Home() {
                 </div>
                 {dayTasks.filter((t) => t.done).map((task) => (
                   <TaskItem key={task.id} task={task}
-                    onToggle={(id) => apiAction({ action: "toggle", id })}
-                    onDelete={(id) => apiAction({ action: "delete", id })}
-                    onUpdateNote={(id, note) => apiAction({ action: "updateNote", id, note })}
-                    onUpdateDate={(id, date) => apiAction({ action: "updateDate", id, date })}
+                    onToggle={toggleTask} onDelete={deleteTask}
+                    onUpdateNote={updateNote} onUpdateDate={updateDate}
                   />
                 ))}
               </div>
